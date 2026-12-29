@@ -1,0 +1,15 @@
+{
+  "provider": "openai",
+  "base_url": "https://你的服务地址/v1",
+  "model": "模型名",
+  "api_key": "",
+  "api_key_env": "STUDIO_API_KEY",
+  "vision": false,
+  "stream": true,
+  "headers": {},
+  "extra_body": {},
+  "max_turns": 40,
+  "timeout": 180,
+  "projects": "~/Desktop/游戏工作室作品",
+  "port": 8830
+}

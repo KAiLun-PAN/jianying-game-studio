@@ -1,0 +1,6 @@
+{
+  "provider": "claude-code",
+  "model": "",
+  "projects": "~/Desktop/游戏工作室作品",
+  "port": 8830
+}
