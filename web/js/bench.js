@@ -37,6 +37,7 @@
       bindPick();
       if (window.ResizeObserver) new ResizeObserver(function () { fitPhone(); rPick(); }).observe($('.phonewrap'));
       if (P().running) follow();
+      if (App.loadSkills && !App.K.loaded) App.loadSkills().then(function () { App.renderLayer(); });
     },
     update: function () { layout(); loadGame(); probe(); rHist(); rLive(); rComposer(); rStage(); rDock(); },
     leave: function () { if (B.es) { B.es.close(); B.es = null; } endProbe(); endChk(); }
@@ -204,7 +205,7 @@
       sec(first ? '做了' : '改了', s.changed) + sec('带来的变化', s.effect) + sec('联动', s.linked) + sec('保留', s.kept, 'keep');
     if (m.state === 'open') {
       var c = B.checks, okN = c ? c.filter(function (x) { return x.ok; }).length : 0;
-      if (c && c.length && B.which === 'work') h += '<details class="cchk"><summary class="' + (okN === c.length ? '' : 'bad') + '">' + icon(okN === c.length ? 'check' : 'warn') + '自动试玩 ' + okN + ' / ' + c.length + ' 通过</summary><ul>' +
+      if (c && c.length && B.which === 'work') h += '<details class="cchk"><summary class="' + (okN === c.length ? '' : 'bad') + '">' + icon(okN === c.length ? 'check' : 'warn') + '规则检查 ' + okN + ' / ' + c.length + ' 通过</summary><ul>' +
         c.map(function (x) { return '<li class="' + (x.ok ? 'ok' : 'bad') + '">' + esc(x.name) + (x.ok ? '' : '：' + esc(x.err)) + '</li>'; }).join('') + '</ul></details>';
       h += '<div class="cbtns"><button class="btn primary sm" data-act="adopt">采用这一版</button><button class="btn sm" data-act="drop">放弃</button><span>先在旁边玩一下再决定</span></div>';
     } else if (m.state === 'adopted' && !first) h += '<div class="cdone ok">' + icon('check') + '已采用，存为 v' + m.ver + '</div>';
@@ -213,6 +214,24 @@
     else if (m.state === 'reverted') h += '<div class="cdone">后来又改回去了，和当前版一样，已经收起</div>';
     return h + '</div>';
   }
+  /* AI 自己玩过的每一遍：截图看得见，点开是它做了什么、看到了什么 */
+  function playsHTML(plays) {
+    return '<div class="m ai plays"><div class="phead">' + icon('play') + 'AI 自己打开游戏玩了 ' + plays.length + ' 遍</div>' + plays.map(function (p) {
+      var bad = !p.ok || p.errors > 0;
+      var shots = (p.shots || []).map(function (f) {
+        var u = '/p/' + encodeURIComponent(pid()) + '/plays/' + p.dir + '/' + f, tag = p.compare ? (f.indexOf('a/') === 0 ? '当前版' : '试改') : '';
+        return '<button class="pshot" data-act="shot" data-u="' + esc(u) + '" title="点开看大图"><img src="' + esc(u) + '" alt="AI 试玩时的画面" loading="lazy">' + (tag ? '<i>' + tag + '</i>' : '') + '</button>';
+      }).join('');
+      return '<div class="prun' + (bad ? ' bad' : '') + '">' + (shots ? '<div class="pshots">' + shots + '</div>' : '') +
+        '<details><summary>' + icon(bad ? 'warn' : 'check') + '<span>' + esc(p.compare ? '同一串操作，对比当前版和试改' : (p.head || '玩了一遍')) + '</span></summary><pre>' + esc(p.text || p.steps || '') + '</pre></details></div>';
+    }).join('') + '</div>';
+  }
+  App.ACT.shot = function (el) {
+    var box = document.createElement('div');
+    box.className = 'lightbox'; box.innerHTML = '<img src="' + esc(el.dataset.u) + '" alt="AI 试玩时的画面">';
+    box.addEventListener('click', function () { box.remove(); });
+    document.body.appendChild(box);
+  };
   function msgHTML(m) {
     if (m.who === 'me') {
       var refs = m.refs && m.refs.length ? '<div class="mrefs">' + m.refs.map(function (r) { return '<span class="ref">' + esc(r) + '</span>'; }).join('') + '</div>' : '';
@@ -221,6 +240,7 @@
     if (m.who === 'sys') return '<div class="m sys">' + esc(m.text) + '</div>';
     var s = m.summary || {}, h = '';
     if (m.steps && m.steps.length) h += '<div class="m ai work">' + m.steps.map(function (x) { return '<div class="ws">' + icon('check') + '<span>' + esc(x) + '</span></div>'; }).join('') + '</div>';
+    if (m.plays && m.plays.length) h += playsHTML(m.plays);
     if (m.text) h += '<div class="m ai"><p>' + esc(m.text).replace(/\n/g, '<br>') + '</p></div>';
     if (m.error) {
       var st = App.S.status || {};
@@ -271,7 +291,9 @@
     $('#refs').innerHTML = refs;
     if (ta.value !== B.input) ta.value = B.input;
     ta.disabled = lock;
+    var pinN = (P().skills || []).length;
     $('#crow').innerHTML = '<button class="ghost sm" data-act="benchPick" title="带上自己的照片或视频">' + icon('plus') + '素材</button>' +
+      '<button class="ghost sm' + (pinN ? ' has' : '') + '" data-act="menu" data-menu="skills" data-w="300" data-up="1" data-align="left" title="给这款游戏指定必读的技能。不指定，AI 会自己挑">' + icon('layers') + '技能' + (pinN ? ' ' + pinN : '') + '</button>' +
       '<div class="seg sm" title="聊思路：只出方案，不改工程。动手：在隔离副本里试改"><button class="' + (B.talk ? 'on' : '') + '" data-act="talk" data-v="1">聊思路</button><button class="' + (B.talk ? '' : 'on') + '" data-act="talk" data-v="0">动手</button></div>' +
       '<span class="grow"></span>' + (lock ? '<button class="send stopb" data-act="stop" title="停下">' + icon('stop') + '</button>' : '<button class="send" data-act="send" title="发送">' + icon('send') + '</button>');
   }
@@ -376,7 +398,7 @@
       '<div class="seg"><button class="' + (B.stage === 'play' ? 'on' : '') + '" data-act="stage" data-m="play">' + icon('play') + '试玩</button>' +
       '<button class="' + (B.stage === 'pick' ? 'on' : '') + '" data-act="stage" data-m="pick" title="画面停住，点击变成选对象">' + icon('pick') + '暂停点选</button></div>' +
       (m && m.retry ? '<button class="ghost sm" data-act="retry" title="回到这一张、这一关开始的地方，不必从头再玩">' + icon('retry') + '<span class="lbl">从这里重试</span></button>' : '') + '<span class="grow"></span>' +
-      (c && c.length ? '<button class="chk' + (okN === c.length ? '' : ' bad') + '" data-act="menu" data-menu="checks" data-w="320" title="自动试玩">' + icon(okN === c.length ? 'check' : 'warn') + '<span class="lbl">自动试玩 </span>' + okN + ' / ' + c.length + '</button>' : '');
+      (c && c.length ? '<button class="chk' + (okN === c.length ? '' : ' bad') + '" data-act="menu" data-menu="checks" data-w="320" title="规则检查：模型按规则写的检查，不是真的玩">' + icon(okN === c.length ? 'check' : 'warn') + '<span class="lbl">规则检查 </span>' + okN + ' / ' + c.length + '</button>' : '');
     var tb = $('#tbar'), cf = conflict();
     if (p.trial) {
       tb.className = 'tbar on';
@@ -397,7 +419,7 @@
     fitPhone(); rPick();
   }
   App.MENUS.checks = function () {
-    return '<div class="mhead">自动试玩 · 在这一版另开的一份里跑的，不动你正在玩的这一局</div><ul class="chklist">' + (B.checks || []).map(function (c) {
+    return '<div class="mhead">规则检查 · 在这一版另开的一份里跑的，不动你正在玩的这一局</div><ul class="chklist">' + (B.checks || []).map(function (c) {
       return '<li class="' + (c.ok ? 'ok' : 'bad') + '">' + icon(c.ok ? 'check' : 'x') + '<span>' + esc(c.name) + (c.ok ? '' : '：' + esc(c.err)) + '</span></li>';
     }).join('') + '</ul><div class="mfoot">这些检查是 AI 按这款游戏的规则写的，只证明行为正确。好不好玩，要你亲手玩了才知道。</div>';
   };
@@ -553,7 +575,7 @@
       '<button class="btn wide" data-act="undoAI"' + (canUndo && !busy() ? '' : ' disabled') + '>' + icon('undo') + (canUndo ? '撤回 AI 最近一轮' : '没有可撤回的 AI 修改') + '</button>' +
       '<div class="fnote">只撤 AI 改的文件，你的手改留着。想整体回到某一版，用下面的「恢复整版」。</div><div class="vlist">';
     p.versions.slice().reverse().forEach(function (v, i) {
-      var by = v.by === 'ai' ? 'AI' : v.by === 'me' ? '手改' : v.by === 'undo' ? '撤回' : '恢复';
+      var by = v.by === 'ai' ? 'AI' : v.by === 'me' ? '手改' : v.by === 'undo' ? '撤回' : v.by === 'import' ? '接手' : '恢复';
       h += '<div class="vrow' + (i === 0 ? ' cur' : '') + (v.undone ? ' undone' : '') + '"><div class="vh"><b>v' + v.n + '</b><span class="tag ' + v.by + '">' + by + '</span>' +
         (i === 0 ? '<i>当前</i>' : '<button class="lk" data-act="restore" data-n="' + v.n + '">恢复整版</button>') + '</div><div class="vn">' + esc(v.note) + (v.undone ? '（已撤回）' : '') + '</div><div class="vt">' + esc((v.at || '').slice(5, 16)) + '</div></div>';
     });

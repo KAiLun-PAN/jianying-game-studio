@@ -41,6 +41,8 @@ ADDENDUM = u"""
 """
 
 VISION_ON = u'- `view_image`：看一张图片素材（`.ref/` 或 `assets/` 里的）\n'
+PLAY_ON = u'- `play_game`：真的把游戏打开来玩一遍，交回每一步的状态、事件和报错%s。写完、改完都要用它自己验一遍\n'
+GUIDE_ON = u'- `read_skill`：读一份技能的全文，目录在上面的「技能库」里\n'
 VISION_OFF = u'\n图片和视频素材你看不到内容，只能按文件名使用。作者没说清画面时，问他一句。\n'
 
 
@@ -57,6 +59,16 @@ TOOLS = {
     'edit_file': fn('edit_file', u'把文件里恰好出现一次的 old 换成 new', {'path': S, 'old': S, 'new': S}, ['path', 'old', 'new']),
     'view_image': fn('view_image', u'看一张图片素材', {'path': S}, ['path']),
 }
+
+
+def play_def():
+    from play import tool
+    return fn(tool.NAME, tool.DESC, tool.SCHEMA['properties'], tool.SCHEMA['required'])
+
+
+def guide_def():
+    from . import guides
+    return fn(guides.NAME, guides.DESC, guides.SCHEMA['properties'], guides.SCHEMA['required'])
 
 
 class ChatAPI(Agent):
@@ -157,7 +169,7 @@ class ChatAPI(Agent):
             out.append(c)
         return text, out, None
 
-    def use_tool(self, ft, call, emit, images):
+    def use_tool(self, ft, call, emit, images, job=None):
         try:
             a = json.loads(call['args'] or '{}')
         except Exception:
@@ -181,6 +193,22 @@ class ChatAPI(Agent):
                 mime, raw = ft.image(path)
                 images.append({'type': 'image_url', 'image_url': {'url': 'data:%s;base64,%s' % (mime, base64.b64encode(raw).decode('ascii'))}})
                 return '图片在下一条消息里。'
+            if name == 'read_skill' and job and job.get('guides'):
+                from . import guides
+                from play import tool
+                g, text = guides.read(a.get('name'), job['guides'])
+                emit({'t': 'step', 'label': step_label('skill', g['title'])})
+                tool.note_guide(job.get('tools') or {}, g)
+                return text
+            if name == 'play_game' and job and (job.get('tools') or {}).get('play'):
+                from play import tool
+                emit({'t': 'step', 'label': step_label('play')})
+                r = tool.run_tool(job['tools'], a)
+                if self.cfg.get('vision'):
+                    for p in r['images']:
+                        with open(p, 'rb') as f:
+                            images.append({'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(f.read()).decode('ascii')}})
+                return r['text'] + (u'\n截图在下一条消息里，顺序和上面一致。' if self.cfg.get('vision') and r['images'] else '')
             return '没有这个工具：' + name
         except ValueError as e:
             return '没有成功：%s' % e
@@ -198,8 +226,15 @@ class ChatAPI(Agent):
         ft = FileTools(job['cwd'], readonly=talk)
         names = ['list_files', 'read_file'] + ([] if talk else ['write_file', 'edit_file']) + (['view_image'] if self.cfg.get('vision') else [])
         defs = [TOOLS[n] for n in names]
+        can_play = bool((job.get('tools') or {}).get('play'))
+        if can_play:
+            defs.append(play_def())
+        if job.get('guides'):
+            defs.append(guide_def())
         history = load_history(job['state'])
-        system = job['skill'] + ADDENDUM % (VISION_ON if self.cfg.get('vision') else VISION_OFF)
+        vision = bool(self.cfg.get('vision'))
+        extra = (VISION_ON if vision else '') + (PLAY_ON % (u'和截图' if vision else u'（截图你看不到，按状态、事件和报错判断）') if can_play else '') + (GUIDE_ON if job.get('guides') else '') + ('' if vision else VISION_OFF)
+        system = job['skill'] + ADDENDUM % extra
         messages = [{'role': 'system', 'content': system}] + history + [{'role': 'user', 'content': job['prompt']}]
         final, done = '', False
         deadline = t0 + (job.get('limit') or 900)
@@ -224,7 +259,7 @@ class ChatAPI(Agent):
                 break
             images = []
             for c in calls:
-                messages.append({'role': 'tool', 'tool_call_id': c['id'], 'content': self.use_tool(ft, c, emit, images)})
+                messages.append({'role': 'tool', 'tool_call_id': c['id'], 'content': self.use_tool(ft, c, emit, images, job)})
             if images:
                 messages.append({'role': 'user', 'content': [{'type': 'text', 'text': '这是你要看的图片。'}] + images})
         else:

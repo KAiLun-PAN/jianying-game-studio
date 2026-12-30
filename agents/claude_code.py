@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -45,7 +46,9 @@ def clean_env():
     return env
 
 
-TOOLMAP = {'Read': 'read', 'Write': 'write', 'Edit': 'edit', 'MultiEdit': 'edit', 'Glob': 'find', 'Grep': 'find'}
+TOOLMAP = {'Read': 'read', 'Write': 'write', 'Edit': 'edit', 'MultiEdit': 'edit', 'Glob': 'find', 'Grep': 'find',
+           'mcp__studio__play_game': 'play', 'mcp__studio__read_skill': 'skill'}
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class ClaudeCode(Agent):
@@ -54,6 +57,13 @@ class ClaudeCode(Agent):
     def __init__(self, cfg):
         Agent.__init__(self, cfg)
         self._st = {'at': 0, 'value': None}
+
+    @staticmethod
+    def guide_title(job, name):
+        for g in (job.get('guides') or []):
+            if g['name'] == name:
+                return g['title']
+        return str(name or '')
 
     def login_command(self):
         b = find_bin(self.cfg)
@@ -92,7 +102,15 @@ class ClaudeCode(Agent):
         tools = 'Read,Glob,Grep' if job['mode'] == 'talk' else 'Read,Write,Edit,Glob,Grep'
         cmd = [b, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
                '--permission-mode', 'acceptEdits', '--tools', tools, '--strict-mcp-config',
-               '--setting-sources', 'project', '--append-system-prompt', job['skill']]
+               '--setting-sources', 'project']
+        tctx = job.get('tools')                  # 游戏专属的工具：一个只在这次运行里存在的 MCP 服务
+        if tctx and (tctx.get('play') or tctx.get('skills')):
+            ctxf = os.path.join(job['state'], 'tools-ctx.json')
+            with open(ctxf, 'w', encoding='utf-8') as f:
+                json.dump(tctx, f, ensure_ascii=False)
+            mcp = {'mcpServers': {'studio': {'command': sys.executable, 'args': [os.path.join(ROOT, 'studio_mcp.py'), '--ctx', ctxf]}}}
+            cmd += ['--mcp-config', json.dumps(mcp), '--allowedTools', 'mcp__studio__play_game', 'mcp__studio__read_skill']
+        cmd += ['--append-system-prompt', job['skill']]
         if self.cfg.get('model'):
             cmd += ['--model', str(self.cfg['model'])]
         if isinstance(job.get('session'), str) and job['session']:
@@ -132,13 +150,15 @@ class ClaudeCode(Agent):
                 for blk in ((ev.get('message') or {}).get('content') or []):
                     if blk.get('type') == 'tool_use':
                         inp = blk.get('input') or {}
-                        emit({'t': 'step', 'label': step_label(TOOLMAP.get(blk.get('name'), blk.get('name')), inp.get('file_path') or inp.get('path') or '')})
+                        emit({'t': 'step', 'label': step_label(TOOLMAP.get(blk.get('name'), blk.get('name')), inp.get('file_path') or inp.get('path') or self.guide_title(job, inp.get('name')))})
                     elif blk.get('type') == 'text' and blk.get('text'):
                         last = blk['text']
             elif typ == 'result':
                 final = ev.get('result')
                 res['session'] = ev.get('session_id') or res['session']
                 res['ms'] = ev.get('duration_ms') or 0
+                if ev.get('total_cost_usd') is not None:
+                    res['cost'] = ev.get('total_cost_usd')
                 if ev.get('is_error'):
                     res['error'] = str(ev.get('result') or '出错了')
                 mu = ev.get('modelUsage') or {}

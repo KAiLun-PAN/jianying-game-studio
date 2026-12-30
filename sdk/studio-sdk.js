@@ -9,6 +9,8 @@
   var over = { params: {}, offsets: {}, texts: {} };
   var paused = false, saver = null, lastCp = null, canvas = null, ctx = null, runner = null, timer = 0;
   var checking = false;                 /* 正在跑自动检查：这段时间里发生的事不是玩家做的 */
+  var log = [], seq = 0, errs = [];     /* 最近的玩家事件和报错，留给试玩工具读 */
+  var mem = {}, chk = {}, ns = 'studio:' + (typeof location !== 'undefined' ? location.pathname.replace(/[^\/]*$/, '') : '');   /* 存档用 */
 
   function post(m) { if (host) { m.src = 'studio-game'; try { host.postMessage(m, '*'); } catch (e) { /* 宿主不在 */ } } }
   function num(v, d) { return typeof v === 'number' && isFinite(v) ? v : d; }
@@ -56,7 +58,7 @@
         if (keep != null) { try { saver.load(JSON.parse(keep)); } catch (e2) { /* 装不回去就算了 */ } }
         return r;
       });
-    } finally { checking = false; }
+    } finally { checking = false; chk = {}; }
     return out;
   }
 
@@ -83,9 +85,25 @@
     asset: function (name) { return 'assets/' + name; },
 
     /* 告诉工作室刚才发生了什么。data.text 写一句人话，比如「按晚了 118 毫秒，得 84 分」 */
-    event: function (type, data) { if (checking) return; post({ t: 'event', type: String(type), data: data || {} }); },
-    /* 登记一条自动试玩：fn 返回 false 或抛错算没通过。它跑的时候发的事件和重试点都不算数 */
+    event: function (type, data) {
+      if (checking) return;
+      var d = data || {}; log.push({ n: ++seq, type: String(type), data: d }); if (log.length > 80) log.shift();
+      post({ t: 'event', type: String(type), data: d });
+    },
+    /* 登记一条规则检查：fn 返回 false 或抛错算没通过。它跑的时候发的事件和重试点都不算数 */
     check: function (name, fn) { checks.push({ name: String(name), fn: fn }); announce(); },
+    /* 跨次打开还在的东西（纪录、解锁、进度）用它存取，不要直接碰 localStorage。
+       规则检查的时候写进来的不会真的存下去；当前版和试改各存各的。 */
+    store: {
+      get: function (k, d) {
+        if (checking && k in chk) return chk[k];
+        try { var v = localStorage.getItem(ns + k); return v == null ? (k in mem ? mem[k] : d) : JSON.parse(v); } catch (e) { return k in mem ? mem[k] : d; }
+      },
+      set: function (k, v) {
+        if (checking) { chk[k] = v; return; }
+        try { localStorage.setItem(ns + k, JSON.stringify(v)); } catch (e) { mem[k] = v; }
+      }
+    },
     /* 让「从这里重试」可用：save() 返回能存成 JSON 的状态，load(s) 把它装回去 */
     state: function (o) { saver = o; announce(); },
     /* 在一张、一关开始的地方调用，记下可以回来的位置 */
@@ -141,13 +159,15 @@
     var msg = String(e && e.message || e), key = msg + (where || '');
     if (reported[key]) return; reported[key] = 1;
     if (!where && e && e.stack) { var m = /([^\/\s()]+\.js):(\d+)/.exec(String(e.stack).split('\n').slice(1).join(' ')); where = m ? m[1] + ' 第 ' + m[2] + ' 行' : ''; }
+    errs.push({ message: msg, where: where || '' }); if (errs.length > 20) errs.shift();
     post({ t: 'error', message: msg, where: where || '' });
   }
   window.addEventListener('error', function (e) { report(e.error || e.message, (e.filename || '').split('/').pop().split('?')[0] + ' 第 ' + e.lineno + ' 行'); });
   window.addEventListener('unhandledrejection', function (e) { report(e.reason); });
 
-  window.addEventListener('message', function (e) {
-    var m = e.data; if (!m || m.src !== 'studio-host') return;
+  /* 工作室（或试玩工具）对游戏说的话。有结果的直接返回，同时照旧发给宿主。 */
+  function handle(m) {
+    if (!m) return;
     if (m.t === 'init' || m.t === 'set') {
       var o = m.over || {};
       if (m.t === 'init') over = { params: {}, offsets: {}, texts: {} };
@@ -155,10 +175,21 @@
       if (m.t === 'init') post({ t: 'manifest', manifest: manifest() });
     } else if (m.t === 'pause') { paused = true; }
     else if (m.t === 'resume') { paused = false; }
-    else if (m.t === 'objects') { post({ t: 'objects', list: listObjects() }); }
-    else if (m.t === 'checks') { post({ t: 'checks', results: runChecks() }); }
+    else if (m.t === 'objects') { var l = listObjects(); post({ t: 'objects', list: l }); return l; }
+    else if (m.t === 'checks') { var r = runChecks(); post({ t: 'checks', results: r }); return r; }
     else if (m.t === 'restore') { if (saver && saver.load && m.data) { try { saver.load(m.data); lastCp = { label: m.label || '', data: m.data }; } catch (err) { report(err, '回到重试点'); } } }
     else if (m.t === 'retry') { if (saver && saver.load && lastCp) { try { saver.load(JSON.parse(JSON.stringify(lastCp.data))); } catch (err) { report(err, '从这里重试'); } } }
-  });
+  }
+  window.addEventListener('message', function (e) { var m = e.data; if (m && m.src === 'studio-host') handle(m); });
+
+  /* 给试玩工具用：不经过宿主，直接看游戏此刻的样子、直接对它说话。 */
+  Studio.control = handle;
+  Studio.inspect = function () {
+    var st = null, box = null;
+    if (saver && saver.save) { try { st = JSON.parse(JSON.stringify(saver.save())); } catch (e) { st = null; } }
+    if (canvas && canvas.getBoundingClientRect) { var r = canvas.getBoundingClientRect(); box = { x: r.left, y: r.top, w: r.width, h: r.height }; }
+    return { manifest: manifest(), objects: listObjects(), state: st, events: log.slice(), errors: errs.slice(),
+      paused: paused, checkpoint: lastCp ? lastCp.label : null, canvas: box };
+  };
   post({ t: 'hello' });
 })();

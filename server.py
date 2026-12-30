@@ -23,11 +23,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 import agents  # noqa: E402
+import play as playtool  # noqa: E402
+from agents import guides  # noqa: E402
 
 WEB = os.path.join(ROOT, 'web')
 SDK = os.path.join(ROOT, 'sdk', 'studio-sdk.js')
 SCAFFOLD = os.path.join(ROOT, 'agents', 'scaffold')
 SKILL = os.path.join(ROOT, 'agents', 'skill.md')
+SKILL_PLAY = os.path.join(ROOT, 'agents', 'skill-play.md')
 
 
 def load_config():
@@ -38,7 +41,8 @@ def load_config():
         with open(path, encoding='utf-8') as f:
             cfg = json.load(f)
     for env, key in (('STUDIO_PROVIDER', 'provider'), ('STUDIO_MODEL', 'model'), ('STUDIO_BASE_URL', 'base_url'),
-                     ('STUDIO_PROJECTS', 'projects'), ('STUDIO_PORT', 'port')):
+                     ('STUDIO_PROJECTS', 'projects'), ('STUDIO_PORT', 'port'), ('STUDIO_GUIDES', 'guides'),
+                     ('STUDIO_PLAY', 'play'), ('STUDIO_CHROME', 'chrome')):
         if os.environ.get(env):
             cfg[key] = os.environ[env]
     return cfg
@@ -50,6 +54,24 @@ PORT = int(CONFIG.get('port') or 8830)
 RUN_LIMIT = int(CONFIG.get('run_limit') or 900)
 MAX_UPLOAD = 80 * 1024 * 1024
 AGENT = agents.make(CONFIG)
+GUIDES = CONFIG.get('guides') if CONFIG.get('guides') not in (None, '') else 'all'      # all / borrowed / none：给模型哪些技能
+MY_SKILLS = os.path.join(PROJECTS, '我的技能')                                         # 作者自己的技能放在作品文件夹里
+
+
+def skill_index():
+    return guides.index(GUIDES, MY_SKILLS)
+
+
+def skill_card(g):
+    return dict((k, g[k]) for k in ('name', 'title', 'when', 'origin', 'cat', 'src', 'size', 'on'))
+PLAY_ON = str(CONFIG.get('play', True)).lower() not in ('0', 'false', 'no', 'off')    # 关掉后模型不能自己试玩（做对照时用）
+
+
+def play_state():
+    st = playtool.status(CONFIG.get('chrome'))
+    if not PLAY_ON:
+        st = {'ready': False, 'detail': '在配置里关掉了（play: false）'}
+    return st
 
 LOCKS, RUNS = {}, {}
 GUARD = threading.Lock()
@@ -74,6 +96,9 @@ def agent_status(force=False):
     except Exception as e:
         st = {'ready': False, 'detail': str(e), 'help': ''}
     st['provider'] = getattr(AGENT, 'provider', '')
+    st['play'] = play_state()                                    # AI 能不能自己打开游戏试玩
+    st['guides'] = [g['title'] for g in skill_index()]           # 这次给模型的技能
+    st['guides_mode'] = GUIDES if isinstance(GUIDES, str) else 'some'
     st['projects'] = PROJECTS
     return st
 
@@ -171,6 +196,34 @@ def create_project(text):
             'hand': {'params': {}, 'offsets': {}, 'texts': {}}, 'rules': [], 'pins': [], 'tools': [],
             'assets': [], 'chat': [], 'notes': [], 'stamp': 0}
     save_meta(pid, meta)
+    return meta
+
+
+def import_project(src, name=''):
+    """接手一款已有的游戏：把一个放着 index.html 的文件夹原样收进来，作为这份草稿的 v1。"""
+    src = os.path.abspath(os.path.expanduser(str(src or '')))
+    if not os.path.isfile(os.path.join(src, 'index.html')):
+        raise ValueError('这个文件夹里没有 index.html：%s' % src)
+    total = 0
+    for base, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in ('node_modules', 'play-out')]
+        total += sum(os.path.getsize(os.path.join(base, f)) for f in files if not f.startswith('.'))
+    if total > 200 * 1024 * 1024:
+        raise ValueError('这个文件夹超过 200 MB，先把用不到的大文件拿走')
+    meta = create_project(name or os.path.basename(src.rstrip(os.sep)))
+    pid = meta['id']
+    with lock_of(pid):
+        work, game = P(pid, '.studio', 'work'), P(pid, 'game')
+        shutil.rmtree(work)
+        shutil.copytree(src, work, ignore=shutil.ignore_patterns('.*', 'node_modules', 'play-out'))
+        if not os.path.exists(os.path.join(work, 'studio-sdk.js')):
+            shutil.copy2(SDK, os.path.join(work, 'studio-sdk.js'))          # 放一份在旁边，游戏以后想接就能接
+        mirror(work, game)
+        meta = load_meta(pid)
+        meta['name'] = (name or os.path.basename(src.rstrip(os.sep)))[:40] or '导入的游戏'
+        add_version(pid, meta, 'import', '接手时的样子', copy_from=game, key='first')
+        meta['chat'].append({'who': 'sys', 'text': '接手了一款已有的游戏，原样存为 v1。可以先让 AI 看看它是怎么玩的。', 'at': now()})
+        save_meta(pid, meta)
     return meta
 
 
@@ -327,7 +380,7 @@ def do_hand(pid, body):
 def do_state(pid, body):
     with lock_of(pid):
         meta = load_meta(pid)
-        for k in ('pins', 'rules'):
+        for k in ('pins', 'rules', 'skills'):                       # skills：作者给这款游戏指定必读的技能
             if isinstance(body.get(k), list):
                 meta[k] = [str(x)[:120] for x in body[k]][:40]
         if isinstance(body.get('name'), str) and body['name'].strip():
@@ -469,7 +522,7 @@ def split_reply(text):
 def run_agent(pid, run, text, mode, ctx, refs):
     work = P(pid, '.studio', 'work')
     steps = []
-    state = {'text': '', 'final': None, 'session': None, 'error': None, 'model': '', 'ms': 0, 'login': False}
+    state = {'text': '', 'final': None, 'session': None, 'error': None, 'model': '', 'ms': 0, 'login': False, 'cost': None}
 
     def emit(ev):
         if ev.get('t') == 'step':
@@ -488,18 +541,55 @@ def run_agent(pid, run, text, mode, ctx, refs):
             prompt = build_prompt(meta, text, mode, ctx, refs)
             session = meta.get('session')
             state['before'] = file_map(work)
+            has_game, hand, pinned = bool(meta['versions']), meta.get('hand'), list(meta.get('skills') or [])
         with open(SKILL, encoding='utf-8') as f:
             skill = f.read()
         run.emit({'t': 'start'})
         job = {'prompt': prompt, 'mode': mode, 'cwd': work, 'skill': skill, 'session': session,
                'state': P(pid, '.studio'), 'limit': RUN_LIMIT}
+        can_play = play_state()['ready']                             # 让 AI 能真的把游戏打开来玩
+        idx = skill_index()                                          # 这次给它哪些技能（官方的 + 作者自己的，去掉关掉的）
+        state['plays'] = P(pid, '.studio', 'plays', time.strftime('%m%d-%H%M%S') + '-%03d' % (int(time.time() * 1000) % 1000))   # 每一轮一个自己的文件夹
+        state['setup'] = {'play': can_play, 'guides': GUIDES if isinstance(GUIDES, str) else 'some'}
+        job['tools'] = {'work': work, 'game': P(pid, 'game') if has_game else None, 'out': state['plays'],
+                        'over': hand, 'chrome': CONFIG.get('chrome'), 'play': can_play, 'skills': idx}
+        job['guides'] = idx
+        if can_play:
+            with open(SKILL_PLAY, encoding='utf-8') as f:
+                job['skill'] += '\n\n' + f.read()
+        if idx:
+            job['skill'] += '\n\n' + guides.section(idx, pinned)
         res = AGENT.run(job, emit, run) or {}
         state.update({'text': res.get('text') or '', 'final': res.get('text'), 'session': res.get('session'),
                       'error': res.get('error'), 'model': res.get('model') or '', 'ms': res.get('ms') or 0,
-                      'login': bool(res.get('login'))})
+                      'login': bool(res.get('login')), 'cost': res.get('cost')})
     except Exception as e:
         state['error'] = str(e)
     finish_run(pid, run, mode, steps, state)
+
+
+def collect_plays(pid, d):
+    """这一轮里 AI 自己玩过的每一遍：做了什么、看到了什么、截图在哪。"""
+    out = []
+    if not d or not os.path.isdir(d):
+        return out
+    for n in sorted(os.listdir(d)):
+        f = os.path.join(d, n, 'call.json')
+        if not os.path.isfile(f):
+            continue
+        try:
+            with open(f, encoding='utf-8') as fh:
+                c = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        out.append({'dir': os.path.basename(d) + '/' + n, 'steps': str(c.get('steps', ''))[:400], 'shots': list(c.get('shots') or [])[:8],
+                    'ok': bool(c.get('ok')), 'errors': int(c.get('errors') or 0), 'compare': bool(c.get('compare')),
+                    'head': str(c.get('head', ''))[:200], 'text': str(c.get('text', ''))[:4000]})
+    root = os.path.dirname(d)
+    old = sorted(x for x in os.listdir(root) if os.path.isdir(os.path.join(root, x)))[:-40]      # 只留最近四十轮的截图
+    for x in old:
+        shutil.rmtree(os.path.join(root, x), ignore_errors=True)
+    return out
 
 
 def finish_run(pid, run, mode, steps, state):
@@ -508,6 +598,23 @@ def finish_run(pid, run, mode, steps, state):
         work, game = P(pid, '.studio', 'work'), P(pid, 'game')
         summary, text = split_reply(state['final'] if state['final'] is not None else state['text'])
         msg = {'who': 'ai', 'text': text, 'steps': steps, 'at': now(), 'model': state['model'], 'ms': state['ms']}
+        read = []
+        gf = os.path.join(state.get('plays') or '', 'guides.txt')
+        if state.get('plays') and os.path.isfile(gf):
+            with open(gf, encoding='utf-8') as fh:
+                for ln in fh.read().split('\n'):
+                    t = ln.split('\t')[-1].strip()
+                    if t and t not in read:
+                        read.append(t)
+        plays = collect_plays(pid, state.get('plays'))
+        if plays:
+            msg['plays'] = plays
+        if read:
+            msg['guides'] = read                                    # 这一轮里它读了哪几份创作手册
+        if state.get('cost') is not None:
+            msg['cost'] = state['cost']                             # 这一轮花了多少（模型服务报了才有）
+        if state.get('setup'):
+            msg['setup'] = state['setup']                           # 这一轮是在什么配置下做的（对照实验要用）
         if run.stopped:
             msg['text'] = (text + '\n' if text else '') + '（已停止）'
         if state['error'] and not run.stopped:
@@ -669,12 +776,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(agent_status(force='force' in q))
             if path == '/api/projects':
                 return self.send_json({'projects': list_projects()})
+            if path == '/api/skills':                               # 整个技能库：官方的和我的
+                return self.send_json({'skills': [skill_card(g) for g in guides.library(MY_SKILLS)], 'dir': MY_SKILLS,
+                                       'mode': GUIDES if isinstance(GUIDES, str) else 'some'})
+            m = re.match(r'^/api/skills/(.+)$', path)
+            if m:
+                g, text = guides.read(m.group(1), guides.library(MY_SKILLS))
+                return self.send_json(dict(skill_card(g), text=text))
             m = re.match(r'^/api/project/([^/]+)$', path)
             if m:
                 return self.send_json(self.project(m.group(1)))
             m = re.match(r'^/api/project/([^/]+)/events$', path)
             if m:
                 return self.sse(m.group(1), int((q.get('from') or ['0'])[0]))
+            m = re.match(r'^/p/([^/]+)/plays/(.+)$', path)
+            if m:
+                return self.send_file(self.under(P(m.group(1), '.studio', 'plays'), m.group(2)))
             m = re.match(r'^/p/([^/]+)/(game|work|素材)/(.*)$', path)
             if m:
                 root = P(m.group(1), '.studio', 'work') if m.group(2) == 'work' else P(m.group(1), m.group(2))
@@ -732,7 +849,23 @@ class Handler(BaseHTTPRequestHandler):
             path = urllib.parse.unquote(u.path)
             q = urllib.parse.parse_qs(u.query)
             if path == '/api/projects':
-                return self.send_json(create_project(str(self.body_json().get('text') or '')))
+                b = self.body_json()
+                if b.get('from'):
+                    return self.send_json(import_project(b['from'], str(b.get('text') or '')))
+                return self.send_json(create_project(str(b.get('text') or '')))
+            if path == '/api/skills':                               # 上传一份自己的技能
+                n = int(self.headers.get('Content-Length') or 0)
+                if n > guides.MAX_BYTES:
+                    return self.send_json({'error': '这份技能太大了，单份不超过 200 KB'}, 413)
+                return self.send_json(skill_card(guides.save_user(MY_SKILLS, (q.get('name') or ['我的技能.md'])[0], self.rfile.read(n))))
+            m = re.match(r'^/api/skills/(.+)/(toggle|delete)$', path)
+            if m:
+                if m.group(2) == 'delete':
+                    guides.delete_user(MY_SKILLS, m.group(1))
+                else:
+                    os.makedirs(PROJECTS, exist_ok=True)
+                    guides.set_on(MY_SKILLS, m.group(1), bool(self.body_json().get('on')))
+                return self.send_json({'skills': [skill_card(g) for g in guides.library(MY_SKILLS)]})
             m = re.match(r'^/api/project/([^/]+)/([a-z-]+)$', path)
             if not m:
                 return self.send_json({'error': 'not found'}, 404)

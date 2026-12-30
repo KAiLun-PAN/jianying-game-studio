@@ -66,6 +66,10 @@ def step_label(tool, path=''):
         return '写游戏' if tool == 'write' else '改游戏'
     if tool == 'find':
         return '在工程里找相关的地方'
+    if tool == 'play':
+        return '自己打开游戏玩了一遍'
+    if tool == 'skill':
+        return '读了技能' + (('「%s」' % path) if path else '')
     return str(tool)
 
 

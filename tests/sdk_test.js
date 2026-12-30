@@ -12,7 +12,8 @@ function shoot(score) {
   Studio.event('shot', { score: score, text: '得 ' + score + ' 分' });
   S.round++; Studio.checkpoint('第 ' + S.round + ' 张');
 }
-Studio.check('满分那一下', function () { shoot(100); return S.best === 100; });
+Studio.store.set('record', 60);                 /* 玩家存下的纪录 */
+Studio.check('满分那一下', function () { shoot(100); Studio.store.set('record', 100); return S.best === 100 && Studio.store.get('record', 0) === 100; });
 Studio.check('会抛错的检查', function () { shoot(100); throw new Error('坏了'); });
 
 Studio.checkpoint('第 1 张');
@@ -26,6 +27,8 @@ t('检查照常跑完并报告结果', res.length === 1 && res[0].results.length
 t('检查里触发的事件没有当成玩家的发出去', kinds().indexOf('event') < 0);
 t('检查里触发的重试点没有发出去', kinds().indexOf('checkpoint') < 0);
 t('检查完，最好成绩还是玩家自己的 60 分', S.best === 60 && S.round === 2);
+
+t('检查里写的存档没有真的存下去，纪录还是玩家的', Studio.store.get('record', 0) === 60);
 
 host({ t: 'retry' });
 t('从这里重试，回到的是玩家自己的那一局', S.best === 60 && S.round === 2);

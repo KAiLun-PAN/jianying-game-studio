@@ -4,12 +4,15 @@
 
     python3 tests/run_tests.py
 
-它验证四件事：
+它验证六件事：
 1. 文件工具的沙箱：出不了工程目录，改不了作者的原件和工作室的桥。
 2. 通用 API 这条路：起一个本地的模拟接口，按 OpenAI Chat Completions 的流式格式
    让「模型」依次调用工具写出一款游戏，检查工作室这边的循环、工具执行和对话历史。
 3. 测试代理 + 服务端：建工程、做第一局、试改、采用、撤回、恢复、手改，全部走真实的 HTTP 接口。
 4. 游戏和工作室之间的桥（studio-sdk.js）：自动检查不留痕迹。这一项需要 node 或 jsc，没有就跳过。
+5. 试玩工具：真的在浏览器里把示例游戏打开来玩，抓时机、读状态、截图、重放、对比两版、报错、MCP。
+   这一项需要本机有 Chrome、Edge 或 Chromium，没有就跳过。
+6. 创作手册：目录、三档配置、按需读取，以及读了哪份会被记下来。
 """
 import json
 import os
@@ -25,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import agents                                    # noqa: E402
+import play                                      # noqa: E402
+from agents import guides                        # noqa: E402
 from agents.base import FileTools                # noqa: E402
 
 OK = []
@@ -149,6 +154,29 @@ def test_chat_api():
         check('聊思路时只给读的工具', sorted(t['function']['name'] for t in SEEN[0]['body']['tools']) == ['list_files', 'read_file'])
         check('第二轮带上了上一轮的对话', len([m for m in SEEN[0]['body']['messages'] if m['role'] in ('user', 'assistant')]) >= 3)
         check('聊思路时写文件被拒绝，没有报错退出', res2['error'] is None)
+        idx = guides.index('all')
+        del SEEN[:]
+        SCRIPT[:] = [[('read_skill', {'name': idx[0]['name']}), ('read_skill', {'name': 'nothing'})], None]
+        events = []
+        job = {'prompt': u'【作者说】做一局', 'mode': 'do', 'cwd': work, 'skill': u'工作说明\n' + guides.section(idx), 'session': None, 'state': d, 'limit': 60,
+               'guides': idx, 'tools': {'work': work, 'game': None, 'out': os.path.join(d, 'run1'), 'play': False, 'skills': idx}}
+        agent.run(job, events.append, Ctl())
+        back = [m['content'] for m in SEEN[-1]['body']['messages'] if m['role'] == 'tool']
+        check('通用 API：手册的目录在工作说明里，全文要用工具读', u'技能库' in SEEN[0]['body']['messages'][0]['content'] and 'read_skill' in [t['function']['name'] for t in SEEN[0]['body']['tools']])
+        check('通用 API：读得到手册全文，读不存在的那份会被告知现有哪些', len(back) == 2 and back[0].startswith(u'# ' + idx[0]['title']) and idx[0]['name'] in back[1])
+        check('通用 API：读了哪份手册被记了下来', open(os.path.join(d, 'run1', 'guides.txt'), encoding='utf-8').read().strip() == idx[0]['name'] + '\t' + idx[0]['title'])
+        check('通用 API：没有浏览器时不给试玩工具', 'play_game' not in [t['function']['name'] for t in SEEN[0]['body']['tools']])
+        if play.status()['ready']:
+            del SEEN[:]
+            SCRIPT[:] = [[('play_game', {'steps': 'wait 700; tap #shutter; look'})], None]
+            events = []
+            job = {'prompt': u'【作者说】你自己玩一遍', 'mode': 'do', 'cwd': work, 'skill': 'x', 'session': None, 'state': d, 'limit': 60,
+                   'tools': {'work': work, 'game': None, 'out': os.path.join(d, 'plays'), 'over': None, 'chrome': None, 'play': True}}
+            res3 = agent.run(job, events.append, Ctl())
+            back = [m['content'] for m in SEEN[-1]['body']['messages'] if m['role'] == 'tool']
+            check('通用 API：试玩工具交给了模型', 'play_game' in [t['function']['name'] for t in SEEN[0]['body']['tools']])
+            check('通用 API：模型要试玩，工作室真的玩了并把结果还给它', res3['error'] is None and back and u'试玩 3 步' in back[-1] and u'事件 shot' in back[-1])
+            check('通用 API：试玩这一步作者看得懂', u'自己打开游戏玩了一遍' in [e['label'] for e in events if e['t'] == 'step'])
     finally:
         srv.shutdown()
         shutil.rmtree(d)
@@ -213,6 +241,38 @@ def test_server():
         wait(pid)
         m = call('POST', '/api/project/' + pid + '/drop', {})[1]
         check('放弃后副本回到当前版', m['trial'] is None and 'value: 1400' in open(os.path.join(d, pid, '.studio', 'work', 'game.js'), encoding='utf-8').read())
+        call('POST', '/api/project/' + pid + '/chat', {'text': u'读一下技能', 'mode': 'do'})
+        m = wait(pid)
+        last = m['chat'][-1]
+        first = guides.index('all')[0]['title']
+        check('这一轮读了哪份手册、在什么配置下做的，都跟着消息记下来', last.get('guides') == [first] and last.get('setup', {}).get('guides') == 'all' and u'读了技能「%s」' % first in last['steps'])
+        check('状态接口报出这次给模型的技能', first in call('GET', '/api/status')[1].get('guides', []))
+        req = urllib.request.Request(base + '/api/skills?name=' + urllib.request.quote(u'我的节奏游戏心得.md'), method='POST', headers={'X-Studio': '1'},
+                                     data=u'# 我的节奏游戏心得\n> 什么时候读：作者要做跟着音乐点的游戏时。\n\n判定要宽，谱面要能读。先做三十秒。'.encode('utf-8'))
+        up = json.loads(urllib.request.urlopen(req, timeout=10).read().decode('utf-8'))
+        lib = call('GET', '/api/skills')[1]['skills']
+        check('技能库接口：官方的和刚上传的都在', up.get('src') == 'mine' and any(x['name'] == up['name'] for x in lib) and any(x['src'] == 'official' for x in lib))
+        check('能读一份技能的全文', call('GET', '/api/skills/' + up['name'])[1].get('text', '').startswith(u'# 我的节奏游戏心得'))
+        call('POST', '/api/project/' + pid + '/state', {'skills': [up['name']]})
+        call('POST', '/api/project/' + pid + '/chat', {'text': u'读一下技能「我的节奏游戏心得」', 'mode': 'do'})
+        m = wait(pid)
+        check('作者上传的技能，模型读得到；给这款游戏指定的技能记在工程里', m['chat'][-1].get('guides') == [u'我的节奏游戏心得'] and m.get('skills') == [up['name']])
+        call('POST', '/api/skills/' + up['name'] + '/toggle', {'on': False})
+        check('关掉以后，状态里这次给模型的技能就少了它', u'我的节奏游戏心得' not in call('GET', '/api/status')[1].get('guides', []))
+        call('POST', '/api/skills/' + up['name'] + '/delete', {})
+        check('自己上传的可以删掉', not any(x['name'] == up['name'] for x in call('GET', '/api/skills')[1]['skills']))
+        if play.status()['ready']:
+            call('POST', '/api/project/' + pid + '/chat', {'text': u'你自己玩一遍', 'mode': 'do'})
+            m = wait(pid)
+            last = m['chat'][-1]
+            ps = last.get('plays') or [{}]
+            check('AI 自己玩了一遍，记录跟着这条消息', bool(ps[0].get('ok')) and len(ps[0].get('shots', [])) == 2 and u'玩了一遍' in last['text'])
+            raw = b''
+            if ps[0].get('shots'):
+                raw = urllib.request.urlopen(base + urllib.request.quote('/p/' + pid + '/plays/' + ps[0]['dir'] + '/' + ps[0]['shots'][0]), timeout=10).read()
+            check('试玩的截图能在工作室里看到', raw[:4] == b'\x89PNG')
+            check('试玩不改游戏，没有多出一份试改', m['trial'] is None)
+            check('状态接口说得出 AI 能不能试玩', call('GET', '/api/status')[1].get('play', {}).get('ready') is True)
     finally:
         proc.kill()
         shutil.rmtree(d, ignore_errors=True)
@@ -253,9 +313,146 @@ def test_sdk():
     lines = [l.split('\t', 1) for l in out.splitlines() if l[:3] in ('ok\t', 'no\t')]
     for flag, name in lines:
         check(name, flag == 'ok')
-    check('桥的检查脚本完整跑完（7 条）', len(lines) == 7)
-    if len(lines) != 7:
+    check('桥的检查脚本完整跑完（8 条）', len(lines) == 8)
+    if len(lines) != 8:
         print(out[-600:])
+
+
+# ---------------------------------------------------------------- 5 试玩工具
+NOBRIDGE = u'''<!doctype html><html><head><meta charset="utf-8"><title>点点</title></head>
+<body style="margin:0;font:20px sans-serif"><p id="n">点了 0 次</p><button id="b" style="width:200px;height:80px">点我</button>
+<script>var n=0;document.getElementById('b').addEventListener('click',function(){n++;document.getElementById('n').textContent='点了 '+n+' 次';if(n===2)alert('两次了');});
+document.addEventListener('keydown',function(e){document.getElementById('n').textContent='按了 '+e.code;});</script></body></html>'''
+
+
+def test_play():
+    print('试玩工具（真的把游戏打开来玩）')
+    if not play.status()['ready']:
+        print('  跳过  这台电脑上没有找到 Chrome、Edge 或 Chromium')
+        return
+    d = tempfile.mkdtemp()
+    sample = open(os.path.join(ROOT, 'tests', 'sample', 'game.js'), encoding='utf-8').read()
+
+    def make(name, edit=None):
+        g = os.path.join(d, name)
+        shutil.copytree(os.path.join(ROOT, 'agents', 'scaffold'), g)
+        with open(os.path.join(g, 'game.js'), 'w', encoding='utf-8') as f:
+            f.write(edit(sample) if edit else sample)
+        return g
+
+    def raw(*a):
+        with open(os.path.join(d, *a), 'rb') as f:
+            return f.read()
+
+    try:
+        g1 = make('g1')
+        hit = 'wait until Math.abs(s.t - 700) < 9 max 3000; tap #shutter; look; wait 400; tap 195 580; wait 900; tap #shutter; look'
+        r = play.play(g1, hit, out=os.path.join(d, 'o1'))
+        ev = [e['data'] for st in r['steps'] for e in st.get('events', [])]
+        check('等月亮走到圆心再点快门，真的打出 100 分', r['ok'] and len(ev) >= 1 and ev[0]['score'] == 100)
+        check('晚 200 毫秒再点，分数照规则变低', len(ev) == 2 and ev[1]['late'] == 200 and ev[1]['score'] == 74)
+        check('每次 look 留下一张截图', [st.get('shot') for st in r['steps'] if st['do'] == 'look'] == ['shot-01.png', 'shot-02.png'] and raw('o1', 'shot-01.png')[:4] == b'\x89PNG')
+        look = r['steps'][2]
+        check('读得到游戏状态和画面上的对象', look['state']['best'] == 100 and any(o['id'] == 'shutter' and o['w'] == 94 for o in look['objects']))
+        check('没有把游戏弄出报错', r['errors'] == [] and r['missing'] == [])
+        r2 = play.play(g1, hit, out=os.path.join(d, 'o2'))
+        check('同样的操作重放一遍，每一步的状态和画面一模一样',
+              json.dumps(r['steps'], sort_keys=True) == json.dumps(r2['steps'], sort_keys=True) and raw('o1', 'shot-02.png') == raw('o2', 'shot-02.png'))
+        r = play.play(g1, 'wait 700; tap #shutter', out=os.path.join(d, 'o3'), over={'params': {'span': 2200}})
+        ev = [e['data'] for st in r['steps'] for e in st.get('events', [])]
+        check('作者手调的值在试玩里生效', len(ev) == 1 and ev[0]['late'] < -300)
+        r = play.play(g1, 'checks', out=os.path.join(d, 'o5'))
+        check('能跑游戏登记的规则检查', len(r['steps'][0]['checks']) == 4 and all(c['ok'] for c in r['steps'][0]['checks']))
+        g2 = make('g2', lambda s: s.replace('value: 1400', 'value: 2200'))
+        c = play.compare(g1, g2, 'wait 800; tap #shutter; look', out=os.path.join(d, 'c1'))
+        check('同一串操作对比两版，说得出从哪一步开始不一样', [x['i'] for x in c['diffs']] == [2, 3] and 'best' in c['diffs'][1]['state'] and 'shot' in c['diffs'][1])
+        check('同一版和自己对比，没有差别', play.compare(g1, g1, 'wait 800; tap #shutter; look', out=os.path.join(d, 'c2'))['diffs'] == [])
+        g3 = make('g3', lambda s: s.replace('const cap = S.aim', 'const cap = notDefinedYet + S.aim', 1) + "\nnew Image().src = 'assets/cat.png';\n")
+        r = play.play(g3, 'wait 300; look', out=os.path.join(d, 'o4'))
+        check('游戏运行时出错，说得出是哪个文件哪一行', any('notDefinedYet' in e['message'] and 'game.js' in e['where'] for e in r['errors']))
+        check('游戏要的文件不存在，说得出是哪个', 'assets/cat.png' in r['missing'])
+        g4 = os.path.join(d, 'g4')
+        os.makedirs(g4)
+        with open(os.path.join(g4, 'index.html'), 'w', encoding='utf-8') as f:
+            f.write(NOBRIDGE)
+        r = play.play(g4, 'look; tap 100 110; tap 100 110; state; key ArrowLeft; state', out=os.path.join(d, 'o6'))
+        check('没接桥的游戏也能玩：点得到，读得到页面文字', r['ok'] and u'点了 2 次' in r['steps'][3].get('page_text', '') and 'ArrowLeft' in r['steps'][5].get('page_text', ''))
+        check('游戏弹出的对话框会被点掉并记下来', r.get('dialogs') == [u'两次了'])
+        check('页面没写 viewport 时提醒', any('viewport' in n for n in r['notes']))
+        r = play.play(g1, 'jump 3', out=os.path.join(d, 'o7'))
+        check('看不懂的操作用人话解释，不崩', (not r['ok']) and u'看不懂' in r.get('failed', ''))
+        r = play.play(g1, 'state', out=os.path.join(d, 'o9'), script='const xs = []; for (let t = 0; t <= P.span; t += 50) xs.push(scoreAt(pos(t))); return { best: Math.max(...xs), n: xs.length };')
+        check('在游戏页面里跑一段分析代码，直接调用游戏自己的规则函数', r['ok'] and r['steps'][-1].get('result') == {'best': 100, 'n': 29})
+        r = play.play(g1, 'state', out=os.path.join(d, 'o10'), script='return nothingHere + 1')
+        check('分析代码写错了，说得出错在哪，不崩', r['ok'] and 'nothingHere' in r['steps'][-1].get('run_error', ''))
+        r = play.play(g1, 'state', out=os.path.join(d, 'o11'), script="try { await fetch('https://example.com/', {mode: 'no-cors'}); return 'reached'; } catch (e) { return 'blocked'; }")
+        check('试玩用的浏览器连不到外面的网络', r['steps'][-1].get('result') == 'blocked')
+        text = play.summary(play.play(g1, 'wait 700; tap #shutter; look', out=os.path.join(d, 'o8')))
+        check('给模型看的小结里有事件、状态和截图名', u'事件 shot' in text and u'状态 {' in text and 'shot-01.png' in text)
+        # 作为 MCP 服务：和 Agent 说同一种话
+        msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 't', 'version': '0'}}},
+                {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'play_game', 'arguments': {'steps': 'wait 800; tap #shutter; look', 'compare': True}}}]
+        out = subprocess.run([sys.executable, os.path.join(ROOT, 'studio_mcp.py'), '--work', g2, '--game', g1, '--out', os.path.join(d, 'm'), '--guides', 'none'],
+                             input=('\n'.join(json.dumps(m) for m in msgs) + '\n').encode('utf-8'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120).stdout
+        got = dict((m.get('id'), m.get('result') or {}) for m in (json.loads(l) for l in out.decode('utf-8').splitlines() if l.strip()))
+        check('MCP：握手，报出 play_game 这个工具', got.get(1, {}).get('serverInfo', {}).get('name') == 'studio-play' and [t['name'] for t in got.get(2, {}).get('tools', [])] == ['play_game'])
+        msgs[3] = {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'read_skill', 'arguments': {'name': 'design'}}}
+        out2 = subprocess.run([sys.executable, os.path.join(ROOT, 'studio_mcp.py'), '--work', g2, '--out', os.path.join(d, 'm2')],
+                              input=('\n'.join(json.dumps(m) for m in msgs) + '\n').encode('utf-8'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60).stdout
+        got2 = dict((m.get('id'), m.get('result') or {}) for m in (json.loads(l) for l in out2.decode('utf-8').splitlines() if l.strip()))
+        check('MCP：同一个服务也给出创作手册', sorted(t['name'] for t in got2.get(2, {}).get('tools', [])) == ['play_game', 'read_skill'] and got2.get(3, {}).get('content', [{}])[0].get('text', '').startswith(u'# 玩法设计'))
+        content = got.get(3, {}).get('content', [])
+        check('MCP：对比两版，交回文字和两张不一样的截图', [c['type'] for c in content] == ['text', 'image', 'image'] and u'当前版' in content[0]['text'] and not got[3].get('isError'))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 6 创作手册
+def test_guides():
+    print('技能库')
+    allg, bor = guides.index('all'), guides.index('borrowed')
+    check('每份官方技能都有标题、什么时候读、来源和分类', len(allg) >= 9 and all(g['title'] and len(g['when']) > 12 and g['origin'] in (u'借鉴', u'自研', u'综合') and g['cat'] for g in allg))
+    check('三档配置：全部、只给借鉴的、一份都不给', 0 < len(bor) < len(allg) and guides.index('none') == [] and all(g['origin'] == u'借鉴' for g in bor))
+    sec = guides.section(allg, ['feel'])
+    check('目录按分类排，每份一行带着什么时候读；作者指定的写在最后', all(('`%s`' % g['name']) in sec and g['when'] in sec for g in allg)
+          and u'### 通用方法' in sec and u'指定了这几份' in sec and u'「手感与反馈」' in sec.split(u'指定了这几份')[1] and guides.section([]) == '')
+    sizes = [len(guides.read(g['name'], allg)[1]) for g in allg]
+    check('每份技能篇幅适中（600 到 3500 字）', min(sizes) >= 600 and max(sizes) <= 3500)
+    check('没有的技能读不到', raises(lambda: guides.read('nothing', allg)))
+    check('库里不止一个分类，每个分类里都有东西', len(set(g['cat'] for g in allg)) >= 2)
+    eng = js_engine()
+    if eng:
+        import re
+        n, bad = 0, []
+        tmp = tempfile.mkdtemp()
+        for g in allg:
+            for k, code in enumerate(re.findall(r'```js\n(.*?)```', guides.read(g['name'], allg)[1], re.S)):
+                n += 1
+                f = os.path.join(tmp, 'b%d.js' % n)
+                with open(f, 'w', encoding='utf-8') as fh:
+                    fh.write('function __f(){\n' + code + '\n}')
+                if subprocess.run([eng, f], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).returncode != 0:
+                    bad.append('%s 第 %d 段' % (g['name'], k + 1))
+        shutil.rmtree(tmp, ignore_errors=True)
+        check('技能里的每一段示例代码都没有语法错误（共 %d 段）%s' % (n, '：' + '、'.join(bad) if bad else ''), n > 10 and not bad)
+    d = tempfile.mkdtemp()
+    try:
+        mine = os.path.join(d, u'作品', u'我的技能')
+        g = guides.save_user(mine, u'../../恐怖游戏的氛围.md', u'# 恐怖游戏的氛围\n> 什么时候读：作者要做吓人的游戏时。\n\n少给信息，让玩家自己吓自己。声音先于画面。'.encode('utf-8'))
+        check('上传自己的技能：存进作品文件夹里的「我的技能」，不会写到别处', g['src'] == 'mine' and g['cat'] == u'我的技能' and os.path.dirname(g['path']) == mine and os.listdir(os.path.join(d, u'作品')) == [u'我的技能'])
+        g2 = guides.save_user(mine, 'design.md', u'---\nname: my-design\ndescription: Use when the author wants a rhythm game.\n---\n\n# Rhythm\n\nHit windows matter more than charts. Keep it readable.'.encode('utf-8'))
+        check('别处拿来的 skill 也认：description 当作什么时候读；名字和官方的撞了就加前缀', g2['when'].startswith('Use when') and g2['name'] == u'我的-design' and g2['title'] == 'my-design')
+        check('太短的、不是文本的不收', raises(lambda: guides.save_user(mine, 'x.md', b'hi')) and raises(lambda: guides.save_user(mine, 'x.md', b'\xff\xfe' * 200)))
+        lib = guides.library(mine)
+        check('库里官方的在前、我的在后', [x['src'] for x in lib][:len(allg)] == ['official'] * len(allg) and len(lib) == len(allg) + 2)
+        guides.set_on(mine, 'perf', False)
+        check('关掉一份以后，模型的目录里就没有它；界面里还看得到', 'perf' not in [x['name'] for x in guides.index('all', mine)] and any(x['name'] == 'perf' and not x['on'] for x in guides.library(mine)))
+        check('只给借鉴的那一档，不带作者自己的', all(x['src'] == 'official' for x in guides.index('borrowed', mine)))
+        check('官方技能删不掉，自己的删得掉', raises(lambda: guides.delete_user(mine, 'design')) and guides.delete_user(mine, u'我的-design') and len(guides.library(mine)) == len(allg) + 1)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == '__main__':
@@ -263,6 +460,8 @@ if __name__ == '__main__':
     test_chat_api()
     test_server()
     test_sdk()
+    test_play()
+    test_guides()
     bad = [n for n, ok in OK if not ok]
     print('\n%d 项里通过 %d 项' % (len(OK), len(OK) - len(bad)))
     sys.exit(1 if bad else 0)

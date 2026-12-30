@@ -91,6 +91,26 @@ class Fake(Agent):
             with open(game, 'w', encoding='utf-8') as f:
                 f.write(src.replace("const cap = S.aim", "const cap = notDefinedYet + S.aim", 1))
             text = u'改好了。' + block({'title': u'故意弄坏一处', 'changed': [u'提示文案那一行引用了不存在的东西'], 'kept': [], 'ask': None})
+        elif re.search(u'手册|技能', said):
+            from . import guides
+            from play import tool
+            if not job.get('guides'):
+                text = u'这次没有给我技能。'
+            else:
+                pick = [g for g in job['guides'] if g['title'] in said] or job['guides'][:1]
+                g, body = guides.read(pick[0]['name'], job['guides'])
+                emit({'t': 'step', 'label': step_label('skill', g['title'])})
+                tool.note_guide(job.get('tools') or {}, g)
+                text = u'我读了技能「%s」，一共 %d 个字。' % (g['title'], len(body))
+        elif re.search(u'玩一遍|试玩|自己玩', said):
+            if not (job.get('tools') or {}).get('play'):
+                text = u'这台电脑上没有找到能用的浏览器，我没法自己打开游戏玩。'
+            else:
+                from play import tool
+                emit({'t': 'step', 'label': step_label('play')})
+                r = tool.run_tool(job['tools'], {'steps': 'look; wait 700; tap #shutter; look; wait 300; tap #shutter; state; checks'})
+                ev = [ln.split(u'事件 shot：')[1].split(u'；')[0] for ln in r['text'].split('\n') if u'事件 shot：' in ln]
+                text = u'我自己打开游戏玩了一遍：' + (ev[0] if ev else u'没有打出成绩') + u'。再点一下能回到取景，规则检查也都过了。' if r['ok'] else u'我想自己玩一遍，但没有玩成：' + r['text'][:200]
         elif re.search(u'标题|名字', said):
             self.step(emit, 'edit', 'game.js')
             with open(game, 'w', encoding='utf-8') as f:

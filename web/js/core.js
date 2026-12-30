@@ -51,14 +51,17 @@
     var S = App.S, P = S.P, st = S.status || {}, h;
     var theme = '<button class="ghost sq" title="深色 / 浅色" data-act="theme">' + icon('sun') + '</button>';
     var prov = '<span class="pill ' + (st.ready ? 'origin' : 'amber') + '" title="' + esc(st.detail || '') + '">' + esc(PROVIDER[st.provider] || st.provider || '') + (st.ready ? '' : ' · 还不能用') + '</span>';
-    if (S.view === 'bench' && P) {
+    var lib = '<button class="btn sm" data-act="go" data-to="skills" title="游戏创作的专业方法，AI 按需读取">技能库' + (st.guides ? ' ' + st.guides.length : '') + '</button>';
+    if (S.view === 'skills') {
+      h = '<button class="ghost sq" title="回去" data-act="skillsBack">' + icon('back') + '</button><div class="pname">技能库</div><span class="grow"></span>' + prov + theme;
+    } else if (S.view === 'bench' && P) {
       var building = !P.versions.length;
       h = '<button class="ghost sq" title="回到首页" data-act="go" data-to="home">' + icon('back') + '</button><div class="pname">' + esc(P.name) + '</div>' +
         (building ? '<span class="pill origin">还没有第一局</span>' : '') + '<span class="grow"></span>' +
         (building ? '' : '<button class="btn sm" data-act="drawer" data-d="assets">素材' + (P.assets.length ? ' ' + P.assets.length : '') + '</button>' +
-          '<button class="btn sm" data-act="drawer" data-d="ver">版本 v' + P.versions.length + '</button>') + prov + theme;
+          '<button class="btn sm" data-act="drawer" data-d="ver">版本 v' + P.versions.length + '</button>') + lib + prov + theme;
     } else {
-      h = '<div class="brand"><span class="mark"></span><b>剪映</b><i>游戏工作室</i><em>本地版</em></div><span class="grow"></span>' + prov + theme;
+      h = '<div class="brand"><span class="mark"></span><b>剪映</b><i>游戏工作室</i><em>本地版</em></div><span class="grow"></span>' + lib + prov + theme;
     }
     $('#bar').innerHTML = h;
   }
@@ -83,10 +86,16 @@
     if (view === 'bench') {
       return App.api('GET', App.pp(pid)).then(function (P) { S.view = 'bench'; S.pid = pid; S.P = P; history.replaceState(null, '', '#' + encodeURIComponent(pid)); App.render(); });
     }
+    if (view === 'skills') {
+      if (S.view !== 'skills') S.back = S.view === 'bench' ? S.pid : null;
+      S.view = 'skills';
+      return App.loadSkills().then(App.render);
+    }
     S.view = 'home'; S.pid = null; S.P = null; history.replaceState(null, '', '#');
     return App.api('GET', '/api/projects').then(function (d) { S.projects = d.projects; App.render(); });
   };
   App.ACT.go = function (el) { App.go(el.dataset.to, el.dataset.id); };
+  App.ACT.skillsBack = function () { App.refreshStatus().then(function () { if (App.S.back) App.go('bench', App.S.back); else App.go('home'); }); };
   App.ACT.theme = function () { App.ui.theme = App.ui.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('studio-theme', App.ui.theme); App.render(); if (App.themeChanged) App.themeChanged(); };
 
   /* ---------- 浮层 ---------- */
@@ -99,6 +108,7 @@
     if (m) h += '<div class="menu" style="left:' + m.x + 'px;top:' + m.y + 'px;' + (m.w ? 'width:' + m.w + 'px' : '') + '">' + App.MENUS[m.kind](m) + '</div>';
     if (App.ui.toast) h += '<div class="toast">' + esc(App.ui.toast) + '</div>';
     L.innerHTML = h;
+    if (m && m.up) { var box = $('.menu'); box.style.top = Math.max(8, m.top - box.offsetHeight - 6) + 'px'; }      /* 往上开的菜单，每次重画都要重新摆 */
   }
   App.renderLayer = renderLayer;
   App.dialog = function (d) { App.ui.dialog = d; renderLayer(); };
@@ -112,9 +122,8 @@
     var r = el.getBoundingClientRect(), kind = el.dataset.menu;
     if (App.ui.menu && App.ui.menu.kind === kind) { App.ui.menu = null; renderLayer(); return; }
     var w = +el.dataset.w || 240;
-    App.ui.menu = { kind: kind, x: Math.max(8, Math.min(window.innerWidth - w - 8, el.dataset.align === 'left' ? r.left : r.right - w)), y: r.bottom + 6, w: w };
+    App.ui.menu = { kind: kind, x: Math.max(8, Math.min(window.innerWidth - w - 8, el.dataset.align === 'left' ? r.left : r.right - w)), y: r.bottom + 6, w: w, up: !!el.dataset.up, top: r.top };
     renderLayer();
-    if (el.dataset.up) { var m = $('.menu'); m.style.top = Math.max(8, r.top - m.offsetHeight - 6) + 'px'; }
   };
   App.ACT.copy = function (el) {
     var t = el.dataset.text || '';
@@ -143,6 +152,7 @@
 
   /* ---------- 首页 ---------- */
   function statusCard(st) {
+    if (st && st.ready && st.play && !st.play.ready) return '<div class="scard"><h3>' + icon('warn') + 'AI 还不能自己打开游戏试玩</h3><p>' + esc(st.play.detail || '') + '</p></div>';
     if (!st || st.ready) return '';
     return '<div class="scard"><h3>' + icon('warn') + esc(st.detail || '模型还没有接好') + '</h3><p>' + esc(st.help || '') + '</p>' +
       (st.command ? '<div class="cmd"><code>' + esc(st.command) + '</code><button class="btn sm" data-act="copy" data-text="' + esc(st.command) + '">复制</button></div>' : '') +
@@ -170,6 +180,8 @@
         '<div class="crow"><button class="ghost sm" data-act="homePick">' + icon('plus') + '添加素材</button><span class="dim">也可以把文件拖进来</span><span class="grow"></span>' +
         '<button class="btn primary" data-act="homeStart"' + (S.starting ? ' disabled' : '') + '>' + (S.starting ? '正在建工程' : '开始做') + '</button></div></div>' +
         '<div class="exs"><span class="dim">可以这样说</span>' + EX.map(function (x) { return '<button class="chip" data-act="homeFill" data-arg="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>' +
+        '<div class="takeover"><span class="dim">已经有一款游戏？</span><input id="hfrom" type="text" placeholder="把游戏文件夹的路径贴在这里，里面要有 index.html" data-in="homeFrom" value="' + esc(S.home.from || '') + '">' +
+        '<button class="btn sm" data-act="homeImport"' + (S.starting ? ' disabled' : '') + '>接手这款游戏</button></div>' +
         '<h2>继续创作<em>回到上次停下的地方</em></h2>';
       if (S.projects.length) h += '<div class="rows">' + S.projects.map(function (p) {
         return '<button class="row prow" data-act="go" data-to="bench" data-id="' + esc(p.id) + '"><div class="rmain"><b>' + esc(p.name) + '</b><span>' + esc(p.note) + '</span></div>' +
@@ -185,6 +197,16 @@
     App.render();
   }
   App.IN.homeText = function (el) { App.S.home.text = el.value; };
+  App.IN.homeFrom = function (el) { App.S.home.from = el.value; };
+  App.ACT.homeImport = function () {
+    var S = App.S, from = (S.home.from || '').trim();
+    if (!from) { App.toast('先贴上游戏文件夹的路径'); return; }
+    S.starting = true; App.render();
+    App.api('POST', '/api/projects', { from: from }).then(function (P) {
+      S.home = { text: '', files: [] }; S.starting = false;
+      return App.go('bench', P.id);
+    }).catch(function () { S.starting = false; App.render(); });
+  };
   App.ACT.homeFill = function (el) { App.S.home.text = el.dataset.arg; App.render(); $('#htext').focus(); };
   App.ACT.homePick = function () { $('#hfile').click(); };
   App.CH.homeFiles = function (el) { addFiles(el.files); el.value = ''; };
