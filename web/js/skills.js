@@ -52,14 +52,14 @@
       v.addEventListener('dragover', function (e) { if (App.S.view === 'skills') e.preventDefault(); });
       v.addEventListener('drop', function (e) { if (App.S.view !== 'skills') return; e.preventDefault(); upload(e.dataTransfer.files); });
     },
-    update: function () { rList(); rRead(); }
+    update: function () { $('.skills').classList.toggle('reading', !!K.card); rList(); rRead(); }
   };
 
   function rList() {
     var q = K.q.trim().toLowerCase(), list = K.list.filter(function (g) { return !q || (g.title + g.when + g.cat + g.name).toLowerCase().indexOf(q) >= 0; });
     var on = K.list.filter(function (g) { return g.on; }).length, mine = K.list.filter(function (g) { return g.src === 'mine'; }).length;
     var h = '<div class="skhead"><h1>技能库</h1><p class="lead">游戏创作的专业方法，一页一个主题。AI 手里只有这份目录，用到哪一份才读哪一份。你可以关掉不想用的，上传自己的，也可以在做某一款游戏时指定它必读的。</p>' +
-      (K.mode !== 'all' ? '<p class="sknote">' + icon('warn') + (K.mode === 'none' ? '现在的配置不给 AI 任何技能（guides: none）。' : '现在的配置只给 AI 官方技能里借鉴来的那一部分（guides: ' + esc(K.mode) + '）。') + '</p>' : '') +
+      (K.mode !== 'all' ? '<p class="sknote">' + icon('warn') + (K.mode === 'none' ? '现在的配置不给 AI 任何技能（guides: none）。' : K.mode === 'core' ? '现在的配置只给 AI 四份核心技能（guides: core）。' : K.mode === 'methods' ? '现在的配置只给 AI「通用方法」这一类（guides: methods）。' : '现在的配置只给 AI 其中一部分技能。') + '</p>' : '') +
       '<div class="skbar"><input type="text" placeholder="搜一下" value="' + esc(K.q) + '" data-in="skillQ"><button class="btn sm" data-act="skillPick">' + icon('plus') + '上传我的技能</button></div>' +
       '<p class="dim skcount">共 ' + K.list.length + ' 份，开着 ' + on + ' 份' + (mine ? '，其中我的 ' + mine + ' 份' : '') + '。也可以把 .md 文件拖进来。</p></div>';
     cats(list).forEach(function (c) {
@@ -77,15 +77,16 @@
   function rRead() {
     var g = K.card, el = $('#skread');
     if (!g) { el.innerHTML = '<div class="empty wide">点左边的一份，看它的全文。</div>'; return; }
-    el.innerHTML = '<div class="skdoc"><div class="skmeta">' + badge(g) + '<span class="dim">' + esc(g.cat) + ' · ' + g.size + ' 字 · 名字 ' + esc(g.name) + '</span><span class="grow"></span>' +
+    el.innerHTML = '<div class="skdoc"><div class="skmeta"><button class="btn sm skback" data-act="skillClose">' + icon('back') + '返回列表</button>' + badge(g) + '<span class="dim">' + esc(g.cat) + ' · ' + g.size + ' 字 · 名字 ' + esc(g.name) + '</span><span class="grow"></span>' +
       (g.src === 'mine' ? '<button class="btn sm" data-act="skillDelete" data-n="' + esc(g.name) + '">删除</button>' : '') + '</div>' + md(g.text) + '</div>';
     el.scrollTop = 0;
   }
   App.IN.skillQ = function (el) { K.q = el.value; rList(); };
   App.ACT.skillOpen = function (el) {
     K.open = el.dataset.n;
-    App.api('GET', '/api/skills/' + encodeURIComponent(K.open)).then(function (g) { K.card = g; rList(); rRead(); });
+    App.api('GET', '/api/skills/' + encodeURIComponent(K.open)).then(function (g) { K.card = g; App.render(); });
   };
+  App.ACT.skillClose = function () { K.card = null; K.open = null; App.render(); };
   App.ACT.skillToggle = function (el) {
     var g = K.list.filter(function (x) { return x.name === el.dataset.n; })[0];
     App.api('POST', '/api/skills/' + encodeURIComponent(g.name) + '/toggle', { on: !g.on }).then(function (d) { K.list = d.skills; rList(); App.refreshStatus(); });

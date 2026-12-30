@@ -417,4 +417,9 @@ iframe.ptool { overflow: hidden; }
 .skmenu .mrow svg, .skmenu .nochk { width: 13px; height: 13px; flex: none; } .skmenu .mrow svg { color: var(--ac); }
 .mfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 11.5px; }
 .ghost.has { color: var(--ac); } .mfoot .lk { white-space: nowrap; flex: none; }
-@media (max-width: 900px) { .skills { grid-template-columns: 1fr; } .skread { display: none; } }
+.skback { display: none; }
+@media (max-width: 900px) {
+  .skills { grid-template-columns: 1fr; } .skread { display: none; }
+  .skills.reading .sklist { display: none; } .skills.reading .skread { display: block; }
+  .skback { display: inline-flex; margin-right: 4px; } .skdoc { padding: 24px 22px 70px; }
+}

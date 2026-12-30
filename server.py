@@ -54,7 +54,7 @@ PORT = int(CONFIG.get('port') or 8830)
 RUN_LIMIT = int(CONFIG.get('run_limit') or 900)
 MAX_UPLOAD = 80 * 1024 * 1024
 AGENT = agents.make(CONFIG)
-GUIDES = CONFIG.get('guides') if CONFIG.get('guides') not in (None, '') else 'all'      # all / borrowed / none：给模型哪些技能
+GUIDES = CONFIG.get('guides') if CONFIG.get('guides') not in (None, '') else 'all'      # all / methods / core / none：给模型哪些技能
 MY_SKILLS = os.path.join(PROJECTS, '我的技能')                                         # 作者自己的技能放在作品文件夹里
 
 

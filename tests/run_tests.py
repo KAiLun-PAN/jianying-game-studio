@@ -412,16 +412,16 @@ def test_play():
 # ---------------------------------------------------------------- 6 创作手册
 def test_guides():
     print('技能库')
-    allg, bor = guides.index('all'), guides.index('borrowed')
-    check('每份官方技能都有标题、什么时候读、来源和分类', len(allg) >= 9 and all(g['title'] and len(g['when']) > 12 and g['origin'] in (u'借鉴', u'自研', u'综合') and g['cat'] for g in allg))
-    check('三档配置：全部、只给借鉴的、一份都不给', 0 < len(bor) < len(allg) and guides.index('none') == [] and all(g['origin'] == u'借鉴' for g in bor))
+    allg, bor, meth = guides.index('all'), guides.index('core'), guides.index('methods')
+    check('每份官方技能都有标题、什么时候读、来源和分类', len(allg) >= 40 and all(g['title'] and len(g['when']) > 12 and g['origin'] in (u'借鉴', u'自研', u'综合') and g['cat'] for g in allg))
+    check('四档配置：全部、只给通用方法、只给四份核心的、一份都不给', sorted(g['name'] for g in bor) == ['design', 'diagnose', 'playtest', 'takeover'] and len(bor) < len(meth) < len(allg) and all(g['cat'] == u'通用方法' for g in meth) and guides.index('none') == [])
     sec = guides.section(allg, ['feel'])
     check('目录按分类排，每份一行带着什么时候读；作者指定的写在最后', all(('`%s`' % g['name']) in sec and g['when'] in sec for g in allg)
           and u'### 通用方法' in sec and u'指定了这几份' in sec and u'「手感与反馈」' in sec.split(u'指定了这几份')[1] and guides.section([]) == '')
     sizes = [len(guides.read(g['name'], allg)[1]) for g in allg]
-    check('每份技能篇幅适中（600 到 3500 字）', min(sizes) >= 600 and max(sizes) <= 3500)
+    check('每份技能篇幅适中（600 到 4500 字）', min(sizes) >= 600 and max(sizes) <= 4500)
     check('没有的技能读不到', raises(lambda: guides.read('nothing', allg)))
-    check('库里不止一个分类，每个分类里都有东西', len(set(g['cat'] for g in allg)) >= 2)
+    check('库里有三个分类：通用方法、游戏类型、常用写法', sorted(set(g['cat'] for g in allg)) == sorted([u'通用方法', u'游戏类型', u'常用写法']))
     eng = js_engine()
     if eng:
         import re
@@ -449,7 +449,7 @@ def test_guides():
         check('库里官方的在前、我的在后', [x['src'] for x in lib][:len(allg)] == ['official'] * len(allg) and len(lib) == len(allg) + 2)
         guides.set_on(mine, 'perf', False)
         check('关掉一份以后，模型的目录里就没有它；界面里还看得到', 'perf' not in [x['name'] for x in guides.index('all', mine)] and any(x['name'] == 'perf' and not x['on'] for x in guides.library(mine)))
-        check('只给借鉴的那一档，不带作者自己的', all(x['src'] == 'official' for x in guides.index('borrowed', mine)))
+        check('只给核心的那一档，不带作者自己的', all(x['src'] == 'official' for x in guides.index('core', mine)) and len(guides.index('core', mine)) == 4)
         check('官方技能删不掉，自己的删得掉', raises(lambda: guides.delete_user(mine, 'design')) and guides.delete_user(mine, u'我的-design') and len(guides.library(mine)) == len(allg) + 1)
     finally:
         shutil.rmtree(d, ignore_errors=True)

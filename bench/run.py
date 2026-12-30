@@ -6,10 +6,10 @@
     python3 bench/run.py --tasks N1,E2 --setups A,C --yes  真的调用模型
 
 配置（组别）：
-    0   只有读写工程，不能自己试玩，没有创作手册      ← 一个普通的编程 Agent
-    A   能自己试玩，没有创作手册
-    B   能自己试玩 + 借鉴来的手册
-    C   能自己试玩 + 全部手册（借鉴的和自研的）
+    0   只有读写工程，不能自己试玩，没有技能      ← 一个普通的编程 Agent
+    A   能自己试玩，没有技能
+    B   能自己试玩 + 四份核心技能（玩法设计、接手与改稿、试玩与自修、体验诊断与数值）
+    C   能自己试玩 + 整个技能库
 
 每个「任务 × 组别」是一款单独的工程，互不相见。做完以后，这个脚本自己再把成品打开玩一遍
 （看一眼、跑规则检查、等一会儿再看一眼），只记事实：能不能打开、有没有报错、检查过了几条。
@@ -35,9 +35,9 @@ sys.path.insert(0, ROOT)
 import play                                             # noqa: E402
 
 SETUPS = {'0': {'guides': 'none', 'play': '0', 'name': '只有编程能力'},
-          'A': {'guides': 'none', 'play': '1', 'name': '能试玩，没有手册'},
-          'B': {'guides': 'borrowed', 'play': '1', 'name': '能试玩 + 借鉴的手册'},
-          'C': {'guides': 'all', 'play': '1', 'name': '能试玩 + 全部手册'}}
+          'A': {'guides': 'none', 'play': '1', 'name': '能试玩，没有技能'},
+          'B': {'guides': 'core', 'play': '1', 'name': '能试玩 + 四份核心技能'},
+          'C': {'guides': 'all', 'play': '1', 'name': '能试玩 + 整个技能库'}}
 FIXTURES = {'night-patrol': os.path.join(HERE, 'games', 'night-patrol'), 'moon': None}      # moon 用 tests/sample 现拼
 COLS = ['任务编号', '陌生任务原话', '起点版本与素材', '作者要求保留', '组别', '模型及版本', '工具与预算', '实际读取的 Skill', '首局时间',
         '实际费用', '操作与观察证据', '修改是否误伤', '作者是否采用', '玩家盲测反馈', '失败原因与未测项',
@@ -136,7 +136,7 @@ def one(st, task, setup, run_dir, limit, tmp):
             st.call('POST', '/api/project/' + pid + '/adopt', {})          # 只为了量成品，不代表作者会采用
     first = msgs[0] if msgs else {}
     row['模型及版本'] = first.get('model', '')
-    row['工具与预算'] = '试玩%s；手册 %s；单轮上限 %d 秒' % ('开' if (first.get('setup') or {}).get('play') else '关', (first.get('setup') or {}).get('guides', '?'), limit)
+    row['工具与预算'] = '试玩%s；技能 %s；单轮上限 %d 秒' % ('开' if (first.get('setup') or {}).get('play') else '关', (first.get('setup') or {}).get('guides', '?'), limit)
     row['实际读取的 Skill'] = '、'.join(g for x in msgs for g in x.get('guides', [])) or '没有读'
     row['首局时间'] = '%.0f 秒' % ((first.get('ms') or (time.time() - t0) * 1000) / 1000.0)
     row['实际费用'] = '；'.join('%.4f 美元' % x['cost'] for x in msgs if x.get('cost') is not None)

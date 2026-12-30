@@ -3,7 +3,7 @@
 """把游戏专属的工具作为 MCP 服务提供（走标准输入输出），给 Claude Code、Codex 这类 Agent 用。
 
 单独用（在任何一个游戏文件夹里）：
-    python3 studio_mcp.py --work <正在改的游戏文件夹> [--game <用来对比的另一份>] [--out <放截图和报告的目录>] [--guides all|borrowed|none]
+    python3 studio_mcp.py --work <正在改的游戏文件夹> [--game <用来对比的另一份>] [--out <放截图和报告的目录>] [--guides all|methods|core|none]
 
 工作室自己启动它时用 --ctx 传一个 JSON 文件，里面是同样的几项。
 它提供两个工具：
