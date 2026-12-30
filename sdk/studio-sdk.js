@@ -8,6 +8,7 @@
   var defs = {}, order = [], objs = {}, objOrder = [], checks = [];
   var over = { params: {}, offsets: {}, texts: {} };
   var paused = false, saver = null, lastCp = null, canvas = null, ctx = null, runner = null, timer = 0;
+  var checking = false;                 /* 正在跑自动检查：这段时间里发生的事不是玩家做的 */
 
   function post(m) { if (host) { m.src = 'studio-game'; try { host.postMessage(m, '*'); } catch (e) { /* 宿主不在 */ } } }
   function num(v, d) { return typeof v === 'number' && isFinite(v) ? v : d; }
@@ -41,11 +42,22 @@
     }
     return out;
   }
+  /* 自动检查不能留下痕迹：检查里触发的事件和重试点不往外发，
+     每一条跑完都把游戏状态装回检查之前的样子（游戏登记了 Studio.state 才装得回去）。 */
   function runChecks() {
-    return checks.map(function (c) {
-      try { var r = c.fn(); return { name: c.name, ok: r !== false, err: r === false ? '没有通过' : '' }; }
-      catch (e) { return { name: c.name, ok: false, err: String(e && e.message || e) }; }
-    });
+    var keep = null, out;
+    if (saver && saver.save && saver.load) { try { keep = JSON.stringify(saver.save()); } catch (e) { keep = null; } }
+    checking = true;
+    try {
+      out = checks.map(function (c) {
+        var r;
+        try { var v = c.fn(); r = { name: c.name, ok: v !== false, err: v === false ? '没有通过' : '' }; }
+        catch (e) { r = { name: c.name, ok: false, err: String(e && e.message || e) }; }
+        if (keep != null) { try { saver.load(JSON.parse(keep)); } catch (e2) { /* 装不回去就算了 */ } }
+        return r;
+      });
+    } finally { checking = false; }
+    return out;
   }
 
   var Studio = window.Studio = {
@@ -71,14 +83,14 @@
     asset: function (name) { return 'assets/' + name; },
 
     /* 告诉工作室刚才发生了什么。data.text 写一句人话，比如「按晚了 118 毫秒，得 84 分」 */
-    event: function (type, data) { post({ t: 'event', type: String(type), data: data || {} }); },
-    /* 登记一条自动试玩：fn 返回 false 或抛错算没通过 */
+    event: function (type, data) { if (checking) return; post({ t: 'event', type: String(type), data: data || {} }); },
+    /* 登记一条自动试玩：fn 返回 false 或抛错算没通过。它跑的时候发的事件和重试点都不算数 */
     check: function (name, fn) { checks.push({ name: String(name), fn: fn }); announce(); },
     /* 让「从这里重试」可用：save() 返回能存成 JSON 的状态，load(s) 把它装回去 */
     state: function (o) { saver = o; announce(); },
     /* 在一张、一关开始的地方调用，记下可以回来的位置 */
     checkpoint: function (label) {
-      if (!saver || !saver.save) return;
+      if (checking || !saver || !saver.save) return;
       try { lastCp = { label: label || '', data: JSON.parse(JSON.stringify(saver.save())) }; post({ t: 'checkpoint', label: lastCp.label, data: lastCp.data }); } catch (e) { /* 存不了就算了 */ }
     },
 

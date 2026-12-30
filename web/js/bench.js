@@ -11,7 +11,7 @@
     B.which = 'game'; B.stage = 'play'; B.sel = null; B.selHits = []; B.selAt = 0; B.objects = [];
     B.man = { game: null, work: null }; B.checks = null; B.err = null; B.events = []; B.cp = null;
     B.drawer = null; B.ctx = null; B.refs = []; B.talk = false; B.input = ''; B.live = null; B.src = ''; B.hover = null;
-    B.histSig = ''; B.es = null; B.bump = 0; B.probe = null;
+    B.histSig = ''; B.es = null; B.bump = 0; B.probe = null; endChk();
   }
   function P() { return App.S.P; }
   function pid() { return App.S.pid; }
@@ -39,7 +39,7 @@
       if (P().running) follow();
     },
     update: function () { layout(); loadGame(); probe(); rHist(); rLive(); rComposer(); rStage(); rDock(); },
-    leave: function () { if (B.es) { B.es.close(); B.es = null; } endProbe(); }
+    leave: function () { if (B.es) { B.es.close(); B.es = null; } endProbe(); endChk(); }
   };
   App.escape = function () { if (App.S.view === 'bench' && B.stage === 'pick') setStage('play'); };
   App.themeChanged = function () { if (App.S.view === 'bench') pushState(); };
@@ -60,7 +60,7 @@
     if (B.which === 'work' && !P().trial) B.which = 'game';
     var src = '/p/' + encodeURIComponent(pid()) + '/' + B.which + '/index.html?s=' + (P().stamp || 0) + '.' + B.bump;
     if (src === B.src) return;
-    B.src = src; B.err = null; B.checks = null; B.objects = []; B.man[B.which] = null;
+    B.src = src; B.err = null; B.checks = null; B.objects = []; B.man[B.which] = null; endChk();
     $('#game').src = src;
   }
   function hand() { return P().hand || { params: {}, offsets: {}, texts: {} }; }
@@ -79,31 +79,52 @@
   function probe() {
     var other = B.which === 'work' ? 'game' : 'work';
     if (!P().trial || B.man[other] || B.probe || !playable()) return;
-    var f = document.createElement('iframe');
-    f.style.cssText = 'position:absolute;width:10px;height:18px;left:-99px;top:0;visibility:hidden;border:0';
-    f.setAttribute('aria-hidden', 'true');
-    f.src = '/p/' + encodeURIComponent(pid()) + '/' + other + '/index.html?probe=' + (P().stamp || 0);
-    B.probe = { frame: f, which: other };
-    document.body.appendChild(f);
+    B.probe = { frame: hidden('/p/' + encodeURIComponent(pid()) + '/' + other + '/index.html?probe=' + (P().stamp || 0)), which: other };
     setTimeout(endProbe, 4000);
   }
   function endProbe() { if (B.probe) { B.probe.frame.remove(); B.probe = null; } }
+  /* 自动检查不在作者正在玩的这一局里跑：另开一份看不见的同一版游戏，在那一份里跑，
+     那一份发出来的事件、重试点、报错一概不收，只收检查结果。 */
+  function hidden(src) {
+    var f = document.createElement('iframe');
+    f.style.cssText = 'position:absolute;width:10px;height:18px;left:-99px;top:0;visibility:hidden;border:0';
+    f.setAttribute('aria-hidden', 'true'); f.src = src; document.body.appendChild(f);
+    return f;
+  }
+  function runChecksApart() {
+    if (B.checks || (B.chk && B.chk.src === B.src)) return;        /* 这一版已经跑过，或者正在跑 */
+    endChk();
+    B.chk = { src: B.src, timer: 0, frame: hidden(B.src.replace('?s=', '?checks=')) };
+    B.chk.timer = setTimeout(endChk, 6000);
+  }
+  function endChk() { if (B.chk) { clearTimeout(B.chk.timer); B.chk.frame.remove(); B.chk = null; } }
+  function toFrame(f, m) { if (f.contentWindow) { m.src = 'studio-host'; f.contentWindow.postMessage(m, '*'); } }
   window.addEventListener('message', function (e) {
     var m = e.data, f = $('#game');
     if (m && m.src === 'studio-game' && B.probe && e.source === B.probe.frame.contentWindow) {
       if (m.t === 'manifest') { B.man[B.probe.which] = m.manifest; endProbe(); if (App.S.view === 'bench') rStage(); }
       return;
     }
+    if (m && m.src === 'studio-game' && B.chk && e.source === B.chk.frame.contentWindow) {
+      var k = B.chk;
+      if (m.t === 'hello') toFrame(k.frame, { t: 'init', over: hand() });
+      else if (m.t === 'manifest') toFrame(k.frame, { t: 'checks' });      /* 声明可能分几次到，每次都重跑，以最后一次为准 */
+      else if (m.t === 'checks' && k.src === B.src) {
+        B.checks = m.results || [];
+        clearTimeout(k.timer); k.timer = setTimeout(function () { if (B.chk === k) { k.frame.remove(); B.chk = null; } }, 1200);
+        if (App.S.view === 'bench') rStage();
+      }
+      return;
+    }
     if (!m || m.src !== 'studio-game' || !f || e.source !== f.contentWindow || App.S.view !== 'bench') return;
     if (m.t === 'hello') { post({ t: 'init', over: hand() }); }
     else if (m.t === 'manifest') {
       B.man[B.which] = m.manifest;
-      post({ t: 'checks' });
+      runChecksApart();
       if (B.stage === 'pick') { post({ t: 'pause' }); post({ t: 'objects' }); }
       B.histSig = ''; rHist(); rStage(); rDock(); pushState();
     }
     else if (m.t === 'objects') { B.objects = m.list || []; rPick(); rDock(); }
-    else if (m.t === 'checks') { B.checks = m.results || []; rStage(); }
     else if (m.t === 'event') { B.events.push({ type: m.type, data: m.data || {} }); if (B.events.length > 30) B.events.shift(); pushState(); }
     else if (m.t === 'checkpoint') { B.cp = { label: m.label, data: m.data }; }
     else if (m.t === 'error') { B.err = { message: m.message, where: m.where }; rStage(); }
@@ -376,7 +397,7 @@
     fitPhone(); rPick();
   }
   App.MENUS.checks = function () {
-    return '<div class="mhead">自动试玩 · 刚刚在这一版上真的跑了一遍</div><ul class="chklist">' + (B.checks || []).map(function (c) {
+    return '<div class="mhead">自动试玩 · 在这一版另开的一份里跑的，不动你正在玩的这一局</div><ul class="chklist">' + (B.checks || []).map(function (c) {
       return '<li class="' + (c.ok ? 'ok' : 'bad') + '">' + icon(c.ok ? 'check' : 'x') + '<span>' + esc(c.name) + (c.ok ? '' : '：' + esc(c.err)) + '</span></li>';
     }).join('') + '</ul><div class="mfoot">这些检查是 AI 按这款游戏的规则写的，只证明行为正确。好不好玩，要你亲手玩了才知道。</div>';
   };

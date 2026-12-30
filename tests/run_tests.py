@@ -4,15 +4,17 @@
 
     python3 tests/run_tests.py
 
-它验证三件事：
+它验证四件事：
 1. 文件工具的沙箱：出不了工程目录，改不了作者的原件和工作室的桥。
 2. 通用 API 这条路：起一个本地的模拟接口，按 OpenAI Chat Completions 的流式格式
    让「模型」依次调用工具写出一款游戏，检查工作室这边的循环、工具执行和对话历史。
 3. 测试代理 + 服务端：建工程、做第一局、试改、采用、撤回、恢复、手改，全部走真实的 HTTP 接口。
+4. 游戏和工作室之间的桥（studio-sdk.js）：自动检查不留痕迹。这一项需要 node 或 jsc，没有就跳过。
 """
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -216,10 +218,51 @@ def test_server():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- 4 游戏和工作室之间的桥
+def js_engine():
+    cands = [shutil.which('node'), os.path.expanduser('~/.local/node/bin/node'), shutil.which('jsc'),
+             '/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc']
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return None
+
+
+def test_sdk():
+    print('游戏和工作室之间的桥')
+    eng = js_engine()
+    if not eng:
+        print('  跳过  这台电脑上没有找到 node 或 jsc')
+        return
+    read = lambda *a: open(os.path.join(ROOT, *a), encoding='utf-8').read()
+    # 给桥一个假的宿主：它发出去的消息都记在 posted 里，定时器立刻执行
+    pre = ('var posted = [], handlers = {};\n'
+           'var win = { parent: { postMessage: function (m) { posted.push(JSON.parse(JSON.stringify(m))); } },\n'
+           '  addEventListener: function (k, fn) { (handlers[k] = handlers[k] || []).push(fn); } };\n'
+           'var Studio;\n'
+           '(function (window, setTimeout, clearTimeout) {\n' + read('sdk', 'studio-sdk.js') +
+           '\nStudio = window.Studio; })(win, function (fn) { fn(); return 0; }, function () {});\n')
+    d = tempfile.mkdtemp()
+    try:
+        f = os.path.join(d, 'sdk_test_all.js')
+        with open(f, 'w', encoding='utf-8') as fh:
+            fh.write(pre + read('tests', 'sdk_test.js'))
+        out = subprocess.run([eng, f], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode('utf-8', 'replace')
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    lines = [l.split('\t', 1) for l in out.splitlines() if l[:3] in ('ok\t', 'no\t')]
+    for flag, name in lines:
+        check(name, flag == 'ok')
+    check('桥的检查脚本完整跑完（7 条）', len(lines) == 7)
+    if len(lines) != 7:
+        print(out[-600:])
+
+
 if __name__ == '__main__':
     test_sandbox()
     test_chat_api()
     test_server()
+    test_sdk()
     bad = [n for n, ok in OK if not ok]
     print('\n%d 项里通过 %d 项' % (len(OK), len(OK) - len(bad)))
     sys.exit(1 if bad else 0)
